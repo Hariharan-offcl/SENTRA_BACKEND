@@ -26,8 +26,8 @@ class PhysicalMotor(BaseMotor):
         self.IN1 = 27
         self.IN2 = 17
         self.ENB = 13
-        self.IN3 = 22
-        self.IN4 = 23
+        self.IN3 = 23
+        self.IN4 = 22
         self.initialized = False
         self._left_target = 0.0
         self._right_target = 0.0
