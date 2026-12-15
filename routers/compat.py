@@ -365,10 +365,43 @@ def robot_status(robot_id: str):
 
 # ── 7. Locations (tag map) ────────────────────────────────────────────────────
 
+_LOCATION_CAPTURE_TTL_S = 120
+_LOCATION_CAPTURE_LIMIT = 128
+_location_capture_lock = threading.Lock()
+_location_captures: dict[str, tuple[int, float]] = {}
+
+
+def _require_visible_tag(tag_id: int) -> None:
+    from services import apriltag_service
+    if not any(det["tag_id"] == tag_id for det in apriltag_service.get_visible(max_age_s=3.0)):
+        raise HTTPException(status_code=409, detail="Keep the AprilTag in view and capture it again.")
+
+
 @router.get("/robots/{robot_id}/locations")
 def list_locations(robot_id: str):
     from services import tag_map
     return _ok([cm.location_object(t) for t in tag_map.list_tags()])
+
+
+@router.post("/robots/{robot_id}/locations/capture")
+def capture_location(robot_id: str, body: dict):
+    if robot_id != cm.ROBOT_ID:
+        raise HTTPException(status_code=404, detail="unknown robot_id")
+    try:
+        tag_id = int(body.get("tag_id"))
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="tag_id must be an integer")
+    _require_visible_tag(tag_id)
+    capture_id = secrets.token_urlsafe(24)
+    with _location_capture_lock:
+        now = time.monotonic()
+        expired = [key for key, (_, expiry) in _location_captures.items() if expiry <= now]
+        for key in expired:
+            del _location_captures[key]
+        if len(_location_captures) >= _LOCATION_CAPTURE_LIMIT:
+            del _location_captures[next(iter(_location_captures))]
+        _location_captures[capture_id] = (tag_id, now + _LOCATION_CAPTURE_TTL_S)
+    return _ok({"capture_id": capture_id})
 
 
 @router.post("/robots/{robot_id}/locations")
@@ -377,12 +410,18 @@ def create_location(robot_id: str, body: dict):
     body = body or {}
     try:
         tag_id = int(body.get("tag_id"))
-        if body.get("require_fresh_detection") is True:
-            from services import apriltag_service
-            if not any(det["tag_id"] == tag_id for det in apriltag_service.get_visible(max_age_s=3.0)):
-                raise HTTPException(status_code=409, detail="AprilTag is no longer visible")
+        capture_id = body.get("capture_id")
+        if capture_id is not None:
+            if robot_id != cm.ROBOT_ID:
+                raise HTTPException(status_code=404, detail="unknown robot_id")
+            with _location_capture_lock:
+                capture = _location_captures.get(capture_id) if isinstance(capture_id, str) else None
+            if not capture or capture[0] != tag_id or capture[1] <= time.monotonic():
+                raise HTTPException(status_code=409, detail="This tag capture expired or changed. Capture the tag again.")
+        elif body.get("require_fresh_detection") is True:
+            _require_visible_tag(tag_id)
         tag = tag_map.upsert_tag(tag_id, str(body.get("name", "")),
-                                 type="LOCATION",
+                                 type=None if capture_id is not None else "LOCATION",
                                  notes=str(body.get("description", "") or ""))
     except (ValueError, TypeError) as exc:
         raise HTTPException(status_code=400, detail=str(exc))

@@ -96,7 +96,7 @@ def find_by_name(name: str) -> Optional[dict]:
     return None
 
 
-def upsert_tag(tag_id: int, name: str, type: str = "LOCATION",
+def upsert_tag(tag_id: int, name: str, type: str | None = "LOCATION",
                notes: str = "") -> dict:
     """Create or update a tag binding. Raises ValueError on bad input."""
     tag_id = int(tag_id)
@@ -104,8 +104,7 @@ def upsert_tag(tag_id: int, name: str, type: str = "LOCATION",
         raise ValueError("tag_id out of range (0..586 for 36h11)")
     if not name or not name.strip():
         raise ValueError("name must not be empty")
-    type = type.upper()
-    if type not in VALID_TYPES:
+    if type is not None and type.upper() not in VALID_TYPES:
         raise ValueError(f"type must be one of {sorted(VALID_TYPES)}")
 
     with _lock:
@@ -113,7 +112,7 @@ def upsert_tag(tag_id: int, name: str, type: str = "LOCATION",
         entry = {
             "tag_id": tag_id,
             "name": name.strip(),
-            "type": type,
+            "type": type.upper() if type is not None else (existing["type"] if existing else "LOCATION"),
             "notes": notes.strip(),
             "created_at": existing["created_at"] if existing else _now(),
             "updated_at": _now(),
