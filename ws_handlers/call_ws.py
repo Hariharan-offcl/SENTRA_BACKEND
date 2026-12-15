@@ -13,12 +13,13 @@ logger = logging.getLogger(__name__)
 # Track whether the user has sent 'ready' (and rover wasn't yet connected).
 # When rover connects, we re-send peer-ready so it starts the offer.
 _user_ready_since: float = 0.0   # 0 = not pending; epoch time otherwise
+_user_ready_preview = False
 _USER_READY_TTL_S = 30.0          # discard stale 'ready' after 30 s
 
 
 @router.websocket("/ws/webrtc/{role}")
 async def webrtc_signaling_socket(websocket: WebSocket, role: str):
-    global _user_ready_since
+    global _user_ready_since, _user_ready_preview
     # Mapping internal role terminology to ConnectionManager roles
     cm_role = "ROVER" if role == "node" else "USER"
     if role not in call_service.webrtc_clients:
@@ -55,7 +56,9 @@ async def webrtc_signaling_socket(websocket: WebSocket, role: str):
         if 0 < age < _USER_READY_TTL_S:
             logger.info("Rover connected after user ready -- relaying peer-ready to rover")
             try:
-                await websocket.send_json({"type": "peer-ready", "role": "user"})
+                await websocket.send_json({"type": "peer-ready", "role": "user",
+                                           "preview": _user_ready_preview})
+                _user_ready_since = 0.0
             except Exception:
                 pass
 
@@ -88,7 +91,8 @@ async def webrtc_signaling_socket(websocket: WebSocket, role: str):
                     await websocket.send_json({"type": "peer-ready", "role": peer_role})
                     await call_service.broadcast_signal(
                         peer_role,
-                        {"type": "peer-ready", "role": role},
+                        {"type": "peer-ready", "role": role,
+                         "preview": role == "user" and message.get("preview") is True},
                     )
                     if role == "user":
                         _user_ready_since = 0.0  # rover is online, no need to cache
@@ -96,6 +100,7 @@ async def webrtc_signaling_socket(websocket: WebSocket, role: str):
                     # Peer not yet connected - remember that user is ready.
                     if role == "user":
                         _user_ready_since = time.time()
+                        _user_ready_preview = message.get("preview") is True
                         logger.info("User sent 'ready' but rover not connected yet -- cached")
                 continue
 
@@ -122,13 +127,12 @@ async def webrtc_signaling_socket(websocket: WebSocket, role: str):
         pass
     finally:
         connection_manager.disconnect(websocket)
-        emergency_call.note_presence(role, False)
         if call_service.webrtc_clients[role] is websocket:
             call_service.webrtc_clients[role] = None
+            emergency_call.note_presence(role, False)
+            if role == "user":
+                _user_ready_since = 0.0
             await call_service.broadcast_signal(peer_role, {"type": "peer-left", "role": role})
-        # Clear the ready-cache if user disconnects
-        if role == "user":
-            _user_ready_since = 0.0
 
 @router.websocket("/ws/call/{role}")
 async def call_socket(websocket: WebSocket, role: str):

@@ -587,7 +587,7 @@ def camera_status(robot_id: str):
 def list_alerts(status: str | None = None):
     from services import notification_service
     items = notification_service.get(severity="ALL", limit=500)
-    alerts = [cm.alert_object(n) for n in items]
+    alerts = [cm.alert_object(n) for n in items if n.get("event_type") != "PERSON"]
     if status in ("active", "dismissed"):
         alerts = [alert for alert in alerts if alert["status"] == status]
     return JSONResponse(alerts)

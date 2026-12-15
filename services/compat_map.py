@@ -50,7 +50,7 @@ APP_TO_MODE = {
 EVENT_TO_ALERT_TYPE = {
     "FALL": "fall",
     "PERSON_UNKNOWN": "unknown_person",
-    "PERSON": "unknown_person",
+    "PERSON": "person",
     "OBSTACLE": "obstacle",
     "CLIFF": "obstacle",
     "ESTOP": "estop",

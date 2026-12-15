@@ -139,6 +139,8 @@ async def lifespan(app: FastAPI):
     loop = asyncio.get_running_loop()
 
     def notify_caregiver(event: dict) -> None:
+        if event.get("type") == "PERSON":
+            return
         notification = notification_service.notify_safety_event(event)
         loop.call_soon_threadsafe(compat_ws._on_safety_event, event, notification)
 

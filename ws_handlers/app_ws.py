@@ -125,6 +125,8 @@ async def _handle_voice(ws: WebSocket, data: dict) -> None:
         return
     if upper == "CALL_USER":
         result = _create_call()
+        logger.info("Rover voice requested a call: id=%s status=%s",
+                    result["id"], result["status"])
         await send_event(ws, "command_ack", {"command": command, "ok": True,
                                              "call": result})
         return
@@ -306,15 +308,8 @@ async def _push_loop(ws: WebSocket, jti: str | None = None) -> None:
 
 def _create_call() -> dict:
     """Create a ringing call and push call_incoming (contract §6 calls)."""
-    import uuid
-    call = {
-        "id": f"call-{uuid.uuid4().hex[:8]}",
-        "robot_id": cm.ROBOT_ID,
-        "status": "ringing",
-        "started_at": time.time(),
-    }
     from routers import compat
-    call = compat.register_call(call)
+    call = compat.start_ringing_call(cm.ROBOT_ID)
     return {"id": call["id"], "status": call["status"]}
 
 
