@@ -40,3 +40,4 @@ class DockStatusResponse(BaseModel):
     session: Optional[DockSession] = None
     dock_tag_id: Optional[int] = None
     mode: Optional[str] = None
+    last_result: Optional[dict] = None

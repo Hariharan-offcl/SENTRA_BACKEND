@@ -271,6 +271,7 @@ def apriltag_event(det: dict) -> dict:
     """App spec §7 apriltag_detected event data."""
     return {
         "tag_id": det.get("tag_id"),
+        "timestamp": det.get("timestamp"),
         "confidence": round(det.get("confidence") or 0.0, 3),
         "distance": det.get("distance_m"),
         "bearing": det.get("bearing_deg"),

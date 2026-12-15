@@ -273,11 +273,10 @@ async def _push_loop(ws: WebSocket, jti: str | None = None) -> None:
             last_sensors = now
             await send_event(ws, "sensor_update", cm.sensor_event())
 
-        # apriltag_detected — only on visible-set change (same rule as the
-        # legacy /ws loop; without this the app's vision UI stayed silent).
+        # Send new observations even when the set of visible tags is unchanged.
         from services import apriltag_service
         visible = apriltag_service.get_visible()
-        tag_sig = tuple(sorted((d["tag_id"], round(d.get("confidence") or 0, 2))
+        tag_sig = tuple(sorted((d["tag_id"], d.get("timestamp", 0))
                                for d in visible))
         if tag_sig != last_tags_sig:
             last_tags_sig = tag_sig

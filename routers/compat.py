@@ -345,7 +345,8 @@ def robot_sensors(robot_id: str):
     (used by the dashboard when the socket is reconnecting)."""
     if robot_id != cm.ROBOT_ID:
         raise HTTPException(status_code=404, detail="unknown robot_id")
-    return _ok(cm.sensor_event())
+    from services import telemetry_service
+    return _ok({**cm.sensor_event(), "telemetry": telemetry_service.get_ws_telemetry_payload()})
 
 
 @router.get("/robots/{robot_id}/status")
@@ -375,7 +376,12 @@ def create_location(robot_id: str, body: dict):
     from services import tag_map
     body = body or {}
     try:
-        tag = tag_map.upsert_tag(int(body.get("tag_id")), str(body.get("name", "")),
+        tag_id = int(body.get("tag_id"))
+        if body.get("require_fresh_detection") is True:
+            from services import apriltag_service
+            if not any(det["tag_id"] == tag_id for det in apriltag_service.get_visible(max_age_s=3.0)):
+                raise HTTPException(status_code=409, detail="AprilTag is no longer visible")
+        tag = tag_map.upsert_tag(tag_id, str(body.get("name", "")),
                                  type="LOCATION",
                                  notes=str(body.get("description", "") or ""))
     except (ValueError, TypeError) as exc:
@@ -578,10 +584,13 @@ def camera_status(robot_id: str):
 # ── 12. Alerts ────────────────────────────────────────────────────────────────
 
 @router.get("/alerts")
-def list_alerts():
+def list_alerts(status: str | None = None):
     from services import notification_service
     items = notification_service.get(severity="ALL", limit=500)
-    return JSONResponse([cm.alert_object(n) for n in items])
+    alerts = [cm.alert_object(n) for n in items]
+    if status in ("active", "dismissed"):
+        alerts = [alert for alert in alerts if alert["status"] == status]
+    return JSONResponse(alerts)
 
 
 def _get_notification(alert_id: str):

@@ -49,10 +49,11 @@ def dock_cancel():
 @router.get("/status", response_model=DockStatusResponse)
 def dock_status():
     st = get_robot_state()
-    sess = docking_service.status()
+    sess, last_result = docking_service.status_snapshot()
     return DockStatusResponse(
         active=sess is not None,
         session=_session_model(sess),
         dock_tag_id=docking_service.dock_tag_id(),
         mode=st.get_mode(),
+        last_result=last_result,
     )

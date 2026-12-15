@@ -41,6 +41,7 @@ BLOCK_RETRY_WINDOW_S = 3.0     # gate-blocked longer than this in approach → r
 
 _lock = threading.RLock()
 _session: Optional[dict] = None
+_last_result: Optional[dict] = None
 _engine_thread: threading.Thread | None = None
 _engine_stop = threading.Event()
 
@@ -75,7 +76,7 @@ def _latest_detection(tag_id: int, max_age_s: float) -> Optional[dict]:
 
 def start_return(docked_by: str = "rest") -> dict:
     """Begin RETURN_TO_DOCK. Validates a DOCK tag exists; enters mode."""
-    global _session
+    global _session, _last_result
     st = get_robot_state()
     if st.is_estop_active():
         return {"ok": False, "error": "estop_latched"}
@@ -83,11 +84,13 @@ def start_return(docked_by: str = "rest") -> dict:
     if tag_id is None:
         return {"ok": False, "error": "no_dock_tag_registered"}
 
-    result = st.request_mode(RETURN_TO_DOCK, requested_by="docking_service")
-    if not result.get("accepted"):
-        return {"ok": False, "error": f"mode_unavailable ({st.get_mode()})"}
-
     with _lock:
+        if _session is not None and st.get_mode() == RETURN_TO_DOCK:
+            return {"ok": True, "session": status()}
+        result = st.request_mode(RETURN_TO_DOCK, requested_by="docking_service")
+        if not result.get("accepted"):
+            return {"ok": False, "error": f"mode_unavailable ({st.get_mode()})"}
+        _last_result = None
         _session = {
             "id": f"dock-{int(time.time())}",
             "state": "SEEK",
@@ -98,24 +101,27 @@ def start_return(docked_by: str = "rest") -> dict:
             "search_direction": 1,   # +1 rotate right, -1 rotate left
             "docked_by": docked_by,
         }
-    logger.info("Return-to-dock session %s started (tag %d)", _session["id"], tag_id)
+        session = status()
+    logger.info("Return-to-dock session %s started (tag %d)", session["id"], tag_id)
     _log_event({"event": "started", "tag_id": tag_id})
-    return {"ok": True, "session": status()}
+    return {"ok": True, "session": session}
 
 
 def cancel_return(reason: str = "cancelled") -> dict:
     """Cancel any active docking session and stop motors."""
-    global _session
+    global _session, _last_result
+    from services.motor_service import stop_all
+    st = get_robot_state()
     with _lock:
         had = _session is not None
         if _session:
-            _session["ended_reason"] = reason
+            _last_result = {"id": _session["id"], "state": "CANCELLED",
+                            "reason": reason}
             _session = None
-    from services.motor_service import stop_all
-    stop_all("dock_cancel")
-    st = get_robot_state()
-    if st.get_mode() == RETURN_TO_DOCK:
-        st.request_mode(STANDBY, requested_by="docking_service")
+        if had or st.get_mode() == RETURN_TO_DOCK:
+            stop_all("dock_cancel")
+        if st.get_mode() == RETURN_TO_DOCK:
+            st.request_mode(STANDBY, requested_by="docking_service")
     if had:
         logger.info("Return-to-dock cancelled (%s)", reason)
         _log_event({"event": "cancelled", "reason": reason})
@@ -160,9 +166,12 @@ def undock(timeout_s: float = 3.0) -> dict:
 
 
 def _end_session_docked() -> None:
-    global _session
+    global _session, _last_result
     with _lock:
-        tag_id = _session["tag_id"] if _session else None
+        if _session is None:
+            return
+        tag_id = _session["tag_id"]
+        _last_result = {"id": _session["id"], "state": "DOCKED"}
         _session = None
     from services.motor_service import stop_all
     stop_all("dock_done")
@@ -171,6 +180,11 @@ def _end_session_docked() -> None:
         st.request_mode(STANDBY, requested_by="docking_service")
     logger.info("DOCKED at tag %s", tag_id)
     _log_event({"event": "docked", "tag_id": tag_id}, severity="INFO")
+
+
+def status_snapshot() -> tuple[Optional[dict], Optional[dict]]:
+    with _lock:
+        return status(), dict(_last_result) if _last_result else None
 
 
 def status() -> Optional[dict]:
@@ -286,11 +300,7 @@ def _state_align(sess: dict) -> None:
     from services.motor_service import apply_wheel_speeds
 
     # ── Align timeout guard ───────────────────────────────────────────────
-    align_started = sess.get("align_started_at")
-    if align_started is None:
-        sess["align_started_at"] = time.time()
-        align_started = sess["align_started_at"]
-    if time.time() - align_started > DOCK_ALIGN_TIMEOUT_S:
+    if time.time() - sess["state_started_at"] > DOCK_ALIGN_TIMEOUT_S:
         logger.warning("Dock %s: ALIGN timed out after %.0fs — aborting",
                        sess["id"], DOCK_ALIGN_TIMEOUT_S)
         _log_event({"event": "align_timeout"}, severity="WARNING")
@@ -299,8 +309,7 @@ def _state_align(sess: dict) -> None:
 
     det = _latest_detection(sess["tag_id"], max_age_s=core_config.DOCK_TAG_LOST_GRACE_S)
     if det is None or det.get("bearing_deg") is None:
-        # Can't read bearing (e.g. no intrinsics) — accept position as docked
-        _end_session_docked()
+        cancel_return("alignment_tag_unavailable")
         return
 
     bearing = det["bearing_deg"]
@@ -322,24 +331,21 @@ def _engine_loop() -> None:
     handlers = {"SEEK": _state_seek, "APPROACH": _state_approach, "ALIGN": _state_align}
     logger.info("Docking engine started (tick=%.2fs)", ENGINE_TICK_S)
     while not _engine_stop.is_set():
-        sess = status()
-        if sess is None:
-            _engine_stop.wait(ENGINE_TICK_S)
-            continue
-
-        st = get_robot_state()
-        if st.is_estop_active() or st.get_mode() != RETURN_TO_DOCK:
-            reason = "estop" if st.is_estop_active() else f"mode_changed_to_{st.get_mode()}"
-            cancel_return(reason)
-            continue
-
-        handler = handlers.get(sess["state"])
-        if handler:
-            try:
-                handler(sess)
-            except Exception as exc:
-                logger.error("Dock %s error in %s: %s", sess["id"], sess["state"], exc)
-                cancel_return("engine_error")
+        # Serialize each tick with cancellation so no stale tick can drive
+        # the motors after a cancellation has been acknowledged.
+        with _lock:
+            sess = status()
+            if sess is not None:
+                st = get_robot_state()
+                if st.is_estop_active() or st.get_mode() != RETURN_TO_DOCK:
+                    reason = "estop" if st.is_estop_active() else f"mode_changed_to_{st.get_mode()}"
+                    cancel_return(reason)
+                else:
+                    try:
+                        handlers[sess["state"]](sess)
+                    except Exception as exc:
+                        logger.error("Dock %s error in %s: %s", sess["id"], sess["state"], exc)
+                        cancel_return("engine_error")
         _engine_stop.wait(ENGINE_TICK_S)
     logger.info("Docking engine stopped")
 
