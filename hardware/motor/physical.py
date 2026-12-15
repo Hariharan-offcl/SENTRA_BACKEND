@@ -68,18 +68,22 @@ class PhysicalMotor(BaseMotor):
             self._write_speed(left, right)
 
     def _write_speed(self, left: float, right: float):
-        """L298N logic: forward IN1=H/IN2=L, reverse IN1=L/IN2=H, PWM on ENx.
-        left/right in -1.0..1.0 (fraction of full duty)."""
+        """Positive duty drives the rover forward and negative duty reverses it.
+
+        On the wired rover, both L298N channels drive forward with their
+        second input high. Apply this polarity at the GPIO boundary so the
+        safety layer sees the intended travel direction.
+        """
         h = gpio_manager.chip
         if h is None:
             return
 
         # Left motor
-        if left > 0:
+        if left < 0:
             lgpio.gpio_write(h, self.IN1, 1)
             lgpio.gpio_write(h, self.IN2, 0)
             lgpio.tx_pwm(h, self.ENA, 1000, int(abs(left) * 100))
-        elif left < 0:
+        elif left > 0:
             lgpio.gpio_write(h, self.IN1, 0)
             lgpio.gpio_write(h, self.IN2, 1)
             lgpio.tx_pwm(h, self.ENA, 1000, int(abs(left) * 100))
@@ -89,11 +93,11 @@ class PhysicalMotor(BaseMotor):
             lgpio.tx_pwm(h, self.ENA, 1000, 0)
 
         # Right motor
-        if right > 0:
+        if right < 0:
             lgpio.gpio_write(h, self.IN3, 1)
             lgpio.gpio_write(h, self.IN4, 0)
             lgpio.tx_pwm(h, self.ENB, 1000, int(abs(right) * 100))
-        elif right < 0:
+        elif right > 0:
             lgpio.gpio_write(h, self.IN3, 0)
             lgpio.gpio_write(h, self.IN4, 1)
             lgpio.tx_pwm(h, self.ENB, 1000, int(abs(right) * 100))

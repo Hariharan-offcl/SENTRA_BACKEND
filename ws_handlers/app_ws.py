@@ -379,7 +379,11 @@ async def _app_socket(ws: WebSocket, is_rover: bool) -> None:
                 elif voice_task is None or voice_task.done():
                     voice_task = asyncio.create_task(_handle_voice(ws, data))
                 else:
-                    await send_event(ws, "command_ack", {"ok": False, "error": "voice_busy"})
+                    await send_event(ws, "command_ack", {
+                        "command": str(data.get("command", "")).upper(),
+                        "ok": False,
+                        "error": "voice_busy",
+                    })
             elif mtype == "call_reposition" and not is_rover:
                 from routers import compat
                 result = compat.reposition_call(str(data.get("call_id", "")),
