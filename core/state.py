@@ -36,9 +36,11 @@ FOLLOW_PERSON = "FOLLOW_PERSON"
 RETURN_TO_DOCK = "RETURN_TO_DOCK"
 EMERGENCY_STOP = "EMERGENCY_STOP"
 STANDBY = "STANDBY"
+EVENT_HOLD = "EVENT_HOLD"
+CALL_REPOSITION = "CALL_REPOSITION"
 
-MOVEMENT_MODES = {MANUAL, PATROL, NAVIGATION, FOLLOW_PERSON, RETURN_TO_DOCK}
-ALL_MODES = MOVEMENT_MODES | {EMERGENCY_STOP, STANDBY}
+MOVEMENT_MODES = {MANUAL, PATROL, NAVIGATION, FOLLOW_PERSON, RETURN_TO_DOCK, CALL_REPOSITION}
+ALL_MODES = MOVEMENT_MODES | {EMERGENCY_STOP, STANDBY, EVENT_HOLD}
 
 # Which service/source may command each movement mode.
 # e.g. the patrol loop may drive PATROL, the WS handler drives MANUAL.
@@ -48,6 +50,7 @@ MODE_OWNERS = {
     NAVIGATION: "navigation_service",
     FOLLOW_PERSON: "person_service",
     RETURN_TO_DOCK: "docking_service",
+    CALL_REPOSITION: "call_reposition",
 }
 
 
@@ -187,13 +190,20 @@ class RobotState:
             if self._estop_active:
                 return {"accepted": False, "error": "e-stop is latched; reset it first"}
 
-            if mode == STANDBY:
+            if mode == CALL_REPOSITION and requested_by != "call_reposition":
+                return {"accepted": False, "error": "active call required"}
+            if self._mode in (EVENT_HOLD, CALL_REPOSITION) and requested_by not in (
+                "call_reposition", "fall_detection",
+            ):
+                return {"accepted": False, "error": "event or call owns motion"}
+
+            if mode in (STANDBY, EVENT_HOLD):
                 self._previous_mode = self._mode
-                self._mode = STANDBY
+                self._mode = mode
                 self._mode_owner = None
                 self._mode_changed_at = time.time()
-                logger.info("Mode → STANDBY (requested_by=%s)", requested_by)
-                return {"accepted": True, "mode": STANDBY}
+                logger.info("Mode → %s (requested_by=%s)", mode, requested_by)
+                return {"accepted": True, "mode": mode}
 
             if self._mode == mode:
                 # Idempotent — but adopt the new owner so the right loop drives.
@@ -203,7 +213,7 @@ class RobotState:
             # Movement-mode transition: allowed from STANDBY or another movement mode.
             # The safety layer is responsible for stopping motors on the way out
             # (mode_exit_hook below); the state machine only arbitrates ownership.
-            if self._mode in MOVEMENT_MODES or self._mode == STANDBY:
+            if self._mode in MOVEMENT_MODES or self._mode in (STANDBY, EVENT_HOLD):
                 self._previous_mode = self._mode
                 self._mode = mode
                 self._mode_owner = self._resolve_owner(mode, requested_by)

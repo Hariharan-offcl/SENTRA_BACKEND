@@ -50,7 +50,8 @@ def load(path: Optional[str] = None) -> None:
                 with open(_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 _edges = [{"from": e["from"], "to": e["to"],
-                           "source": e.get("source", "taught")}
+                           "source": e.get("source", "taught"),
+                           **({"motion": e["motion"]} if e.get("motion") else {})}
                           for e in data.get("edges", [])]
                 logger.info("Route graph loaded: %d edges from %s",
                             len(_edges), _path)
@@ -69,8 +70,24 @@ def _save_locked() -> None:
 
 
 def _has_edge_locked(a: str, b: str) -> bool:
-    return any(e for e in _edges
-               if {e["from"], e["to"]} == {a, b})
+    return any({e["from"], e["to"]} == {a, b} for e in _edges)
+
+
+def teach_segment(start: str, end: str, motion: list[dict]) -> None:
+    """Record the actual commands between two confirmed tag checkpoints."""
+    if start == end or not motion or sum(step["seconds"] for step in motion) > 20:
+        return
+    with _lock:
+        _edges[:] = [e for e in _edges if not (
+            e["from"] == start and e["to"] == end and e.get("motion"))]
+        _edges.append({"from": start, "to": end, "source": "taught", "motion": motion})
+        _save_locked()
+
+
+def segment(start: str, end: str) -> list[dict]:
+    with _lock:
+        return next(([dict(step) for step in e["motion"]] for e in _edges
+                     if e["from"] == start and e["to"] == end and e.get("motion")), [])
 
 
 def add_edge(a: str, b: str, source: str = "taught") -> dict:
@@ -126,7 +143,7 @@ def neighbors(name: str) -> list[str]:
                 for e in _edges if name in (e["from"], e["to"])]
 
 
-def find_path(start: str, goal: str) -> Optional[list[str]]:
+def find_path(start: str, goal: str, *, taught_only: bool = False) -> Optional[list[str]]:
     """BFS shortest path of location names, inclusive of both ends.
     None when either node is unknown in the graph or unreachable."""
     if not start or not goal or start == goal:
@@ -134,8 +151,12 @@ def find_path(start: str, goal: str) -> Optional[list[str]]:
     with _lock:
         adj: dict[str, list[str]] = {}
         for e in _edges:
+            if taught_only and not e.get("motion"):
+                continue
             adj.setdefault(e["from"], []).append(e["to"])
-            adj.setdefault(e["to"], []).append(e["from"])
+            reverse = adj.setdefault(e["to"], [])
+            if not e.get("motion"):
+                reverse.append(e["from"])
     if start not in adj or goal not in adj:
         return None
     from collections import deque

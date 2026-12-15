@@ -174,14 +174,15 @@ def sample(person_id: int, bbox: list, confidence: float,
     if evidence is not None:
         try:
             from services import motor_service
-            # Policy: Stop robot immediately on fall to avoid hitting the person
-            motor_service.trigger_estop()
+            from core.state import EVENT_HOLD, get_robot_state
+            get_robot_state().request_mode(EVENT_HOLD, requested_by="fall_detection")
+            motor_service.stop_all("fall_confirmed")
         except Exception as e:
             logger.error("Failed to trigger estop on fall: %s", e)
             
         try:
             from services import localization_service
-            loc = localization_service.get_location()
+            loc = localization_service.current_location_full()
             if loc:
                 evidence["location"] = loc.get("name")
                 evidence["tag_id"] = loc.get("tag_id")
@@ -198,7 +199,7 @@ def sample(person_id: int, bbox: list, confidence: float,
                 _os.makedirs(person_recognition.SNAPSHOT_DIR, exist_ok=True)
                 path = _os.path.join(person_recognition.SNAPSHOT_DIR, f"fall_{int(_time.time())}.jpg")
                 with open(path, "wb") as f:
-                    f.write(jpeg)
+                    f.write(jpeg[0])
                 evidence["snapshot"] = _os.path.basename(path)
         except Exception as e:
             logger.error("Failed to save fall snapshot: %s", e)
@@ -235,6 +236,8 @@ def _sampler_loop() -> None:
             with _lock:
                 alive_ids = {t["person_id"] for t in tracks}
             for t in tracks:
+                if t.get("source") == "on_device":
+                    continue  # the phone confirms its own fall observations
                 if t["confidence"] < MIN_CONF:
                     continue
                 sample(t["person_id"], t["bbox"], t["confidence"],

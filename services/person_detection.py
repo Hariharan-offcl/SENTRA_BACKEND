@@ -401,13 +401,18 @@ def inject(persons: int = 1, confidence: float = 0.92) -> dict:
 
 
 def _process_detections(detections: list[dict], frame_id: str,
-                        source: str = "phone", frame=None) -> None:
+                        source: str = "phone", frame=None,
+                        dimensions: tuple[int, int] | None = None) -> None:
     global _updates_since_event
     now = time.time()
     with _lock:
-        shape = getattr(frame, "shape", None)
+        shape = dimensions or getattr(frame, "shape", None)
         fh, fw = (shape[0], shape[1]) if shape is not None else (None, None)
         tracks = _update_tracks(detections, now, frame_id, fw, fh)
+        if source == "on_device":
+            for pid, track in tracks.items():
+                if track.get("frame_id") == frame_id:
+                    _tracks[pid]["source"] = source
         if frame is not None:
             try:
                 from services import person_recognition

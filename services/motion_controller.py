@@ -123,10 +123,10 @@ class MotionController:
                          stream: bool = True, duration: Optional[float] = None) -> dict:
         """Set signed duty targets (-100..100). stream=True → kept alive by
         repeated commands; stream=False → expires after `duration` seconds."""
-        left = _clamp100(float(left))
-        right = _clamp100(float(right))
+        left, right = float(left), float(right)
         if not (math.isfinite(left) and math.isfinite(right)):
             return {"applied": False, "error": "invalid_speed"}
+        left, right = _clamp100(left), _clamp100(right)
 
         if not self._ensure_manual(source):
             return {"applied": False, "error": "estop_or_mode_blocked"}
@@ -332,8 +332,10 @@ def _ramp_loop(self: MotionController) -> None:
             decision = safety.check_and_apply(_OWNER, MANUAL, new_l, new_r)
             if decision.get("applied"):
                 self._current_left, self._current_right = decision["left"], decision["right"]
+                from services import mapping_service
+                mapping_service.record_motion(self._current_left, self._current_right)
             else:
-                if decision.get("reason") in ("estop", "disabled", "timeout", "mode_mismatch"):
+                if decision.get("reason") in ("estop", "disabled", "timeout", "mode_mismatch", "obstacle", "cliff_retreat_expired"):
                     # hardware already zeroed by the gate — stay consistent
                     self._current_left = 0.0
                     self._current_right = 0.0

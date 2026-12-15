@@ -3,10 +3,14 @@ import threading
 import logging
 
 from hardware.manager import hardware_manager
+from hardware.ultrasonic.physical import PhysicalUltrasonic
+from core import config as core_config
 
 logger = logging.getLogger(__name__)
 
 _h = None
+_stop = threading.Event()
+_thread = None
 ULTRASONIC_FRONT_TRIGGER_GPIO = 24
 ULTRASONIC_FRONT_ECHO_GPIO = 25
 ULTRASONIC_REAR_TRIGGER_GPIO = 5
@@ -48,20 +52,34 @@ def _ultrasonic_loop():
         
     front_sensor = hardware_manager.ultrasonic_front
     rear_sensor = hardware_manager.ultrasonic_rear
+    front_available = core_config.SIMULATION or isinstance(front_sensor, PhysicalUltrasonic)
+    rear_available = core_config.SIMULATION or isinstance(rear_sensor, PhysicalUltrasonic)
     
-    while True:
+    while not _stop.is_set():
         try:
             front = front_sensor.read_distance()
             rear = rear_sensor.read_distance()
             
-            _US_SIM["front_distance_m"] = round(front, 3)
-            _US_SIM["rear_distance_m"]  = round(rear, 3)
-            _US_SIM["last_read"]        = time.time()
+            _US_SIM.update({
+                "front_distance_m": front if front_available else None,
+                "rear_distance_m": rear if rear_available else None,
+                "last_read": time.time(),
+            })
         except Exception as e:
             logger.error(f"Ultrasonic read error: {e}")
             
-        time.sleep(0.2)   # 5 Hz update rate
+        _stop.wait(0.2)
 
 def start_monitoring():
-    threading.Thread(target=_ultrasonic_loop, daemon=True).start()
+    global _thread
+    if _thread is None or not _thread.is_alive():
+        _stop.clear()
+        _thread = threading.Thread(target=_ultrasonic_loop, daemon=True)
+        _thread.start()
+
+
+def stop_monitoring():
+    _stop.set()
+    if _thread is not None:
+        _thread.join(timeout=0.5)
 

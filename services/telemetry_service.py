@@ -124,7 +124,7 @@ def get_ws_telemetry_payload() -> dict:
     try:
         from core.safety import get_safety_layer
         safety_last = get_safety_layer()._last_decision
-        last_reason = safety_last.get("reason")
+        last_reason = (safety_last.get("detail") or {}).get("sensor") or safety_last.get("reason")
     except Exception:
         last_reason = None
 
@@ -238,7 +238,7 @@ def get_ws_telemetry_payload() -> dict:
 
     try:
         from services import navigation_service
-        nav_state = navigation_service.get_state().get("state", "IDLE")
+        nav_state = (navigation_service.status() or {}).get("state", "IDLE")
     except Exception:
         nav_state = "IDLE"
 
@@ -253,7 +253,7 @@ def get_ws_telemetry_payload() -> dict:
         v = current_block["voltage_v"]
         battery_percent = max(0.0, min(100.0, (v - 9.0) / (12.6 - 9.0) * 100.0))
 
-    from services import sensor_service
+    from services import compat_map, sensor_service
     encoders = sensor_service.get_snapshot().get("wheel_encoders", {})
 
     return {
@@ -261,6 +261,7 @@ def get_ws_telemetry_payload() -> dict:
         "timestamp":        round(now, 3),
         "uptime_sec":       uptime,
         "robot_mode":       robot_mode,
+        "operating_mode":   compat_map.operating_mode(),
         "safety_state":     safety_state,
         "current_location": current_location,
         "april_tag":        april_tag,
@@ -302,8 +303,8 @@ def get_ws_telemetry_payload() -> dict:
 def _ultra_state() -> dict:
     us = _US_SIM   # internal ref below
     return {
-        "front_distance_m": round(us["front_distance_m"], 3),
-        "rear_distance_m":  round(us["rear_distance_m"], 3),
+        "front_distance_m": us["front_distance_m"],
+        "rear_distance_m":  us["rear_distance_m"],
         "simulated":        us["last_read"] == 0.0,
         "age_s":            _age(us["last_read"]),
     }
@@ -337,11 +338,18 @@ _US_SIM = {
 
 def get_live_telemetry() -> dict:
     payload = get_ws_telemetry_payload()
+    from services import motor_service
+    safety = payload["safety_state"]
     return {
         "operational_state": payload["robot_mode"],
         "zone":              payload.get("current_location") or "Unknown",
+        "status":            "stopped" if safety["estop_active"] else "online",
         "uptime_hours":      round(payload["uptime_sec"] / 3600, 2),
-        "safety":            payload["safety_state"],
+        "safety":            safety,
+        "battery":           {"level": round(payload["battery_percent"]),
+                              "charging": False, "delta": "unknown"},
+        "latency_ms":        0,
+        "patrol_speed_mps":  motor_service.get_state()["target_mps"],
     }
 
 
@@ -352,7 +360,12 @@ def get_initial_sync(host_ip: str = "") -> dict:
             host_ip = socket.gethostbyname(socket.gethostname())
         except Exception:
             host_ip = "127.0.0.1"
+    telemetry = get_live_telemetry()
     return {
         "hardware_model": "Raspberry Pi 5",
         "ip_address":     host_ip,
+        "ping_latency_ms": telemetry["latency_ms"],
+        "battery_level": telemetry["battery"]["level"],
+        "battery_charging": telemetry["battery"]["charging"],
+        "status_badge": telemetry["status"],
     }

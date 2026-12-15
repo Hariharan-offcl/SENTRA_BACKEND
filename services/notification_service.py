@@ -186,6 +186,8 @@ def from_safety_event(event: dict) -> dict | None:
         "created_at": created,
         "acknowledged_at": None,
         "image_file": image_file,
+        "safety": detail.get("safety"),
+        "last_tag": detail.get("last_tag"),
     }
 
 

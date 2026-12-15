@@ -25,7 +25,7 @@ from typing import Callable, Optional
 
 from core import config as core_config
 from core.safety_config import get_safety_config
-from core.state import get_robot_state
+from core.state import CALL_REPOSITION, MANUAL, get_robot_state
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +39,8 @@ class SafetyLayer:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._output_lock = threading.RLock()
+        self._cliff_retreat_started: Optional[float] = None
         self._last_cmd_at: dict[str, float] = {}   # owner → last fresh command time
         self._owner_modes: dict[str, str] = {}     # owner → mode it commands in
         self._watchdog_started = False
@@ -144,7 +146,7 @@ class SafetyLayer:
     def _timeout_for(self, mode: str) -> float:
         cfg = get_safety_config()
         return (cfg.get("manual_cmd_timeout_s")
-                if mode == "MANUAL" else cfg.get("autonomous_cmd_timeout_s"))
+                if mode in (MANUAL, CALL_REPOSITION) else cfg.get("autonomous_cmd_timeout_s"))
 
     # ── Watchdog ──────────────────────────────────────────────────────────────
 
@@ -184,6 +186,12 @@ class SafetyLayer:
     # ── THE gate ─────────────────────────────────────────────────────────────
 
     def check_and_apply(
+        self, owner: str, mode: str, left_pct: float, right_pct: float,
+    ) -> dict:
+        with self._output_lock:
+            return self._check_and_apply(owner, mode, left_pct, right_pct)
+
+    def _check_and_apply(
         self,
         owner: str,
         mode: str,
@@ -242,9 +250,13 @@ class SafetyLayer:
 
         # 5) Obstacle checks — STOP FIRST, never steer around.
         sensors = self._read_sensors()
-        moving_forward = (left_pct > 0 and right_pct > 0)
-        moving_backward = (left_pct < 0 and right_pct < 0)
-        any_motion = moving_forward or moving_backward or abs(left_pct) > 1.0 or abs(right_pct) > 1.0
+        moving_forward = left_pct + right_pct > 0
+        moving_backward = left_pct + right_pct < 0
+        any_motion = left_pct != 0 or right_pct != 0
+        if (any_motion and mode not in (MANUAL, CALL_REPOSITION)
+                and sensors.get("phone_perception_required")
+                and not sensors.get("phone_perception_fresh")):
+            return self._stop_only("phone_perception_stale")
 
         # Sensor/read freshness is fail-safe: missing or stale sensor state
         # must stop motion instead of silently allowing an autonomous command.
@@ -256,6 +268,17 @@ class SafetyLayer:
             stale = (isinstance(sensor_timestamp, (int, float))
                      and time.time() - float(sensor_timestamp) > 1.5)
             sensor_failure = provider_wired and not sensors
+            now = time.time()
+            if "ultrasonic_sample_at" in sensors:
+                stale |= now - sensors["ultrasonic_sample_at"] > 0.6
+                sensor_failure |= moving_forward and self._front_distance(sensors) is None
+                sensor_failure |= moving_backward and self._rear_distance(sensors) is None
+                if not moving_forward and not moving_backward:
+                    sensor_failure |= (self._front_distance(sensors) is None
+                                       or self._rear_distance(sensors) is None)
+            if "cliff_valid" in sensors and cfg.get_bool("cliff_stop"):
+                sensor_failure |= not sensors["cliff_valid"]
+                stale |= now - sensors["cliff_sample_at"] > 0.35
             if sensor_failure or stale:
                 self._zero_motors()
                 reason_detail = "stale_sensor" if stale else "sensor_read_failure"
@@ -269,12 +292,26 @@ class SafetyLayer:
         # Cliff check: only block when actually commanding movement.
         # Zero/near-zero stop commands must NOT trigger cliff warnings —
         # the sensor fires continuously from fixed obstacles near the dock.
-        if any_motion and self.cliff_triggered(sensors):
-            self._zero_motors()
-            logger.warning("SAFETY STOP: cliff sensor triggered (owner=%s)", owner)
-            self._report("CLIFF", {"owner": owner}, severity="DANGER")
-            return self._decide({"applied": False, "reason": "obstacle",
-                                 "detail": {"sensor": "cliff"}})
+        cliff = self.cliff_triggered(sensors)
+        if not cliff:
+            self._cliff_retreat_started = None
+        if any_motion and cliff:
+            rear = self._rear_distance(sensors)
+            straight_reverse = left_pct < 0 and left_pct == right_pct
+            if (mode in (MANUAL, CALL_REPOSITION) and straight_reverse
+                    and rear is not None and rear >= cfg.get("rear_obstacle_stop_m")):
+                now = time.monotonic()
+                if self._cliff_retreat_started is None:
+                    self._cliff_retreat_started = now
+                if now - self._cliff_retreat_started < 0.5:
+                    left_pct = right_pct = max(left_pct, -15.0)
+                else:
+                    return self._stop_only("cliff_retreat_expired")
+            else:
+                self._zero_motors()
+                self._report("CLIFF", {"owner": owner}, severity="DANGER")
+                return self._decide({"applied": False, "reason": "obstacle",
+                                     "detail": {"sensor": "cliff"}})
 
         if moving_forward:
             front = self._front_distance(sensors)
@@ -335,12 +372,13 @@ class SafetyLayer:
         return decision
 
     def _zero_motors(self) -> None:
-        apply_fn = self._motor_apply
-        if apply_fn is not None:
-            try:
-                apply_fn(0.0, 0.0)
-            except Exception as exc:
-                logger.error("zero_motors failed: %s", exc)
+        with self._output_lock:
+            apply_fn = self._motor_apply
+            if apply_fn is not None:
+                try:
+                    apply_fn(0.0, 0.0)
+                except Exception as exc:
+                    logger.error("zero_motors failed: %s", exc)
 
     def _stop_only(self, reason: str) -> dict:
         self._zero_motors()

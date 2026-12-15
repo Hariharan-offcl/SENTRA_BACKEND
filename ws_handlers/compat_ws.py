@@ -114,7 +114,11 @@ def _on_safety_event(event: dict, notification: dict | None = None) -> None:
             push_event("emergency", cm.emergency_object(n))
         if (event.get("type") == "PERSON_UNKNOWN"
                 and event.get("detail", {}).get("from_rover") is True):
+            from core.state import EVENT_HOLD, get_robot_state
             from routers import compat
+            from services import motor_service
+            get_robot_state().request_mode(EVENT_HOLD, requested_by="fall_detection")
+            motor_service.stop_all("unknown_person_call")
             compat.start_ringing_call(
                 cm.ROBOT_ID,
                 emergency=True,

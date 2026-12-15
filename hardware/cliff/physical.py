@@ -62,19 +62,19 @@ class PhysicalCliffSensor(BaseCliffSensor):
 
     def read(self) -> dict:
         if not self.initialized:
-            return {"left": False, "right": False}
+            return {"left": False, "right": False, "valid": False}
         try:
             h = gpio_manager.chip
             if h is None:
-                return {"left": False, "right": False}
+                return {"left": False, "right": False, "valid": False}
             left = bool(lgpio.gpio_read(h, self.left_pin))
             right = bool(lgpio.gpio_read(h, self.right_pin))
             if not CLIFF_ACTIVE_HIGH:
                 left, right = not left, not right
-            return {"left": left, "right": right}
+            return {"left": left, "right": right, "valid": True}
         except Exception as e:
             logger.error("PhysicalCliffSensor read error: %s", e)
-            return {"left": False, "right": False}
+            return {"left": False, "right": False, "valid": False}
 
     def status(self) -> dict:
         return {

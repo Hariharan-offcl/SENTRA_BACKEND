@@ -81,8 +81,8 @@ async def _handle_motor(ws: WebSocket, mtype: str, data: dict) -> None:
     """motor_command (−100..100 % duty) / motor_stop / estop / reset."""
     if mtype == "motor_command":
         try:
-            left = max(-100.0, min(100.0, float(data.get("left", 0))))
-            right = max(-100.0, min(100.0, float(data.get("right", 0))))
+            left = float(data.get("left", 0))
+            right = float(data.get("right", 0))
         except (TypeError, ValueError):
             await send_event(ws, "error", {"code": "bad_request",
                                            "detail": "left/right must be numbers"})
@@ -130,10 +130,10 @@ async def _handle_voice(ws: WebSocket, data: dict) -> None:
         return
 
     # Everything else: voice_service has the SHOUTED→legacy alias map.
-    result = voice_service.execute(command, location=location, raw=transcript)
+    result = await asyncio.to_thread(voice_service.execute, command, location=location, raw=transcript)
     await send_event(ws, "command_ack", {"command": command,
                                          "ok": bool(result.get("handled")),
-                                         **{k: v for k, v in result.items()
+                                             **{k: v for k, v in result.items()
                                             if k in ("action", "target", "error",
                                                      "state", "tag_id", "route")}})
     if not result.get("handled") and result.get("error"):
@@ -354,6 +354,7 @@ async def _app_socket(ws: WebSocket, is_rover: bool) -> None:
 
     jti = ctx.jti if core_auth.AUTH_ENFORCED else None
     pusher = asyncio.create_task(_push_loop(ws, jti))
+    voice_task = None
     try:
         if not is_rover:
             from routers import compat
@@ -379,7 +380,19 @@ async def _app_socket(ws: WebSocket, is_rover: bool) -> None:
                            "emergency_stop", "emergency_reset"):
                 await _handle_motor(ws, mtype, data)
             elif mtype == "voice_command":
-                await _handle_voice(ws, data)
+                if str(data.get("command", "")).upper() == "EMERGENCY_STOP":
+                    await _handle_voice(ws, data)
+                elif voice_task is None or voice_task.done():
+                    voice_task = asyncio.create_task(_handle_voice(ws, data))
+                else:
+                    await send_event(ws, "command_ack", {"ok": False, "error": "voice_busy"})
+            elif mtype == "call_reposition" and not is_rover:
+                from routers import compat
+                result = compat.reposition_call(str(data.get("call_id", "")),
+                                                str(data.get("direction", "")))
+                await send_event(ws, "command_ack", {"command": mtype,
+                    "ok": result.get("applied", False),
+                    "error": (result.get("detail") or {}).get("sensor") or result.get("reason")})
             elif mtype == "command":
                 await _handle_command(ws, data)
             elif mtype == "heartbeat":
@@ -406,6 +419,19 @@ async def _app_socket(ws: WebSocket, is_rover: bool) -> None:
                                       "detail": "frames are accepted on /ws/rover only"})
                 else:
                     await _handle_camera_frame(ws, data)
+            elif mtype == "perception_config" and is_rover:
+                from services import rover_perception
+                rover_perception.connect(ws)
+                await send_event(ws, "perception_config", rover_perception.configuration())
+            elif mtype == "rover_perception" and is_rover:
+                from pydantic import ValidationError
+                from services import rover_perception
+                try:
+                    observation = rover_perception.Observation.model_validate(data)
+                except ValidationError:
+                    await send_event(ws, "error", {"code": "invalid_perception"})
+                else:
+                    await asyncio.to_thread(rover_perception.ingest, ws, observation)
             else:
                 logger.debug("%s unknown type: %s", channel, mtype)
                 await send_event(ws, "error", {"code": "unknown_type",
@@ -416,6 +442,14 @@ async def _app_socket(ws: WebSocket, is_rover: bool) -> None:
         logger.error("%s error: %s", channel, exc)
     finally:
         pusher.cancel()
+        if voice_task is not None:
+            voice_task.cancel()
+        if is_rover:
+            from services import rover_perception
+            rover_perception.disconnect(ws)
+        else:
+            from routers import compat
+            compat.stop_call_motion()
         connection_manager.disconnect(ws)
         logger.info("%s disconnected (%s)", channel, device_id)
 

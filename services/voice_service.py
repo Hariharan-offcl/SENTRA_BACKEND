@@ -42,7 +42,7 @@ _KEYWORDS = [
     ("call", "call_user"),
 ]
 # Keywords that must be tried BEFORE 'go_to' prefix matching
-_GO_TO_PATTERNS = ("go to ", "goto ", "go ")
+_GO_TO_PATTERNS = ("come to ", "go to ", "goto ", "go ")
 
 
 def _normalize(text: str) -> str:
@@ -185,10 +185,11 @@ def _dispatch_stop() -> dict:
 
 
 def _dispatch_call_user(target: Optional[str]) -> dict:
-    # Phase 13 wires the real call workflow; acknowledge cleanly today.
-    logger.info("Voice call_user target=%r acknowledged (call phase pending)", target)
+    from routers import compat
+    from services import compat_map
+    call = compat.start_ringing_call(compat_map.ROBOT_ID)
     return {"handled": True, "action": "call_user", "target": target,
-            "note": "call workflow arrives in Phase 13"}
+            "call_id": call["id"], "state": call["status"]}
 
 
 # ── Entry point ──────────────────────────────────────────────────────────────

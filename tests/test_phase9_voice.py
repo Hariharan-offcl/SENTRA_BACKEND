@@ -103,8 +103,9 @@ check("session in SEEK or APPROACH", r.get("state") in ("SEEK", "APPROACH"), str
 # tag visible → approach; within arrival distance → arrive
 apriltag_service.inject_detection(2, distance_m=0.40, bearing_deg=3.0)
 time.sleep(0.5)
-check("arrived → session cleared, STANDBY", navigation_service.status() is None
-      and rs.get_mode() == STANDBY, str(rs.get_mode()))
+check("arrived → search for a person even if none is visible",
+      (navigation_service.status() or {}).get("state") == "PERSON_SEARCH", str(rs.get_mode()))
+navigation_service.cancel("test_arrival")
 
 r = voice_service.execute("go_to", "atlantis")
 check("unknown location rejected with suggestions",
@@ -147,8 +148,8 @@ r = voice_service.execute("stop")
 check("stop handled → STANDBY", r.get("handled") is True and rs.get_mode() == STANDBY, str(r))
 
 r = voice_service.execute("call_user", "family")
-check("call_user acknowledged with Phase 13 note",
-      r.get("handled") is True and "13" in (r.get("note") or ""), str(r))
+check("call_user creates a ringing call",
+      r.get("handled") is True and r.get("call_id") and r.get("state") == "ringing", str(r))
 
 r = voice_service.execute("dance")
 check("unknown command rejected", r.get("handled") is False

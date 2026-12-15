@@ -80,8 +80,12 @@ def _decode(frame_bytes: bytes):
 
 
 def _sampler_loop() -> None:
+    from services import rover_perception
     last_seen = None
     while not _stop_event.is_set():
+        if rover_perception.on_device_connected():
+            _stop_event.wait(1.0 / SAMPLER_HZ)
+            continue
         latest = _latest_node_jpeg()
         if latest is None or latest[1] == last_seen:
             _stop_event.wait(1.0 / SAMPLER_HZ)

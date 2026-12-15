@@ -50,6 +50,7 @@ _state = {
     "simulated": _simulated,
     "enabled": CLIFF_ENABLED,
     "last_read": 0.0,
+    "valid": False,
 }
 _lock = threading.Lock()
 _stop_event = threading.Event()
@@ -88,27 +89,28 @@ def _init_hardware() -> None:
         _simulated = _h is None
 
 
-def _read_once() -> tuple[bool, bool]:
+def _read_once() -> tuple[bool, bool, bool]:
     if _simulated:
-        return False, False  # simulated: never a cliff
+        return False, False, core_config.SIMULATION
         
     try:
         from hardware.manager import hardware_manager
         res = hardware_manager.cliff.read()
-        return res.get("left", False), res.get("right", False)
+        return res.get("left", False), res.get("right", False), res.get("valid", False)
     except Exception as exc:
         logger.error("Cliff read error: %s", exc)
-        return False, False
+        return False, False, False
 
 
 def _poll_loop() -> None:
     while not _stop_event.is_set():
-        left, right = _read_once()
+        left, right, valid = _read_once()
         with _lock:
             _state["left_cliff"]  = left
             _state["right_cliff"] = right
             _state["simulated"]   = _simulated
             _state["last_read"]   = time.time()
+            _state["valid"]       = valid
         _stop_event.wait(POLL_INTERVAL_S)
 
 
@@ -137,7 +139,13 @@ def get_state() -> dict:
         return dict(_state)
 
 
-def sensor_provider() -> dict:
+def sensor_provider(*, include_health: bool = False) -> dict:
     """Provider fragment for the safety layer's unified sensor snapshot."""
     st = get_state()
-    return {"left_cliff": st["left_cliff"], "right_cliff": st["right_cliff"]}
+    if not include_health:
+        return {"left_cliff": st["left_cliff"], "right_cliff": st["right_cliff"]}
+    return {
+        "left_cliff": st["left_cliff"], "right_cliff": st["right_cliff"],
+        "cliff_valid": st["valid"], "cliff_enabled": st["enabled"],
+        "cliff_simulated": st["simulated"], "cliff_last_read": st["last_read"],
+    }

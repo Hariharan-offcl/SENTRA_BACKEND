@@ -43,10 +43,10 @@ class PhysicalUltrasonic(BaseUltrasonic):
         self.initialized = False
         logger.info(f"PhysicalUltrasonic ({self.name}): Shutdown")
 
-    def read_distance(self) -> float:
+    def read_distance(self) -> float | None:
         h = gpio_manager.chip
         if h is None or not self.initialized:
-            return 4.0 # Safe default
+            return None
 
         try:
             # Trigger pulse
@@ -60,21 +60,21 @@ class PhysicalUltrasonic(BaseUltrasonic):
             timeout = start + 0.05
             while lgpio.gpio_read(h, self.echo) == 0:
                 if time.monotonic() > timeout:
-                    return 4.0
+                    return None
 
             t_start = time.monotonic()
             while lgpio.gpio_read(h, self.echo) == 1:
                 if time.monotonic() > timeout:
-                    break
+                    return None
             t_end = time.monotonic()
 
             duration = t_end - t_start
             # Speed of sound = 343 m/s. Distance = (time * speed) / 2
             distance = (duration * 343.0) / 2.0
-            return round(distance, 3)
+            return round(distance, 3) if 0.02 <= distance <= 4.0 else None
         except Exception as e:
             logger.error(f"PhysicalUltrasonic ({self.name}) read error: {e}")
-            return 4.0
+            return None
 
     def status(self) -> dict:
         return {

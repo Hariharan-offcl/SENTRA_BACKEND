@@ -59,26 +59,33 @@ def _plan_hops(target_name: str, tag_id: int) -> tuple[list[dict], Optional[str]
     Returns (hops, current_location_name). Falls back to a single direct hop
     whenever the graph can't help (no current fix, no path, stale edges) —
     a sparse graph must never make go_to refuse."""
-    from services import tag_map, route_graph, localization_service
+    from services import tag_map, route_graph, localization_service, rover_perception
     direct = [{"name": target_name, "tag_id": int(tag_id)}]
+    require_taught = rover_perception.configured()
     try:
-        loc = localization_service.get_localization().get("last_known") or {}
+        localization = localization_service.get_localization()
+        loc = localization.get("last_known") or {}
+        if require_taught and not localization.get("localized_recently"):
+            loc = {}
         current = loc.get("name")
     except Exception:
         current = None
+    visible = _latest_detection(tag_id, max_age_s=1.0)
+    fallback = direct if not require_taught or visible else []
     if not current or current == target_name:
-        return direct, current
-    path = route_graph.find_path(current, target_name)
+        return fallback, current
+    path = route_graph.find_path(current, target_name, taught_only=require_taught)
     if not path or len(path) < 2:
-        return direct, current
+        return fallback, current
     hops = []
-    for name in path[1:]:
+    for previous, name in zip(path, path[1:]):
         t = tag_map.find_by_name(name)
         if t is None:
-            return direct, current  # graph edge references a deleted tag
-        hops.append({"name": name, "tag_id": int(t["tag_id"])})
+            return fallback, current
+        hops.append({"name": name, "tag_id": int(t["tag_id"]),
+                      "motion": route_graph.segment(previous, name)})
     if not hops:
-        return direct, current
+        return fallback, current
     return hops, current
 
 
@@ -90,15 +97,17 @@ def go_to(tag_id: int, target_name: str, source: str = "voice", search_person: b
     st = get_robot_state()
     if st.is_estop_active():
         return {"ok": False, "error": "estop_latched"}
+    hops, prev_node = _plan_hops(target_name, tag_id)
+    if not hops:
+        return {"ok": False, "error": "no_confirmed_route_or_visible_target"}
     result = st.request_mode(NAVIGATION, requested_by="navigation_service")
     if not result.get("accepted"):
         return {"ok": False, "error": f"mode_unavailable ({st.get_mode()})"}
 
-    hops, prev_node = _plan_hops(target_name, tag_id)
     with _lock:
         _session = {
             "id": f"nav-{int(time.time())}",
-            "state": "SEEK",
+            "state": "REPLAY_SEGMENT" if hops[0].get("motion") else "SEEK",
             "tag_id": int(hops[0]["tag_id"]),
             "target": hops[0]["name"],
             "final_target": target_name,
@@ -211,7 +220,11 @@ def _state_recovery_scan(sess: dict) -> None:
     The safety layer remains fully active throughout — ultrasonic + cliff IR
     will halt motors exactly as during normal autonomous operation.
     """
+    from services import rover_perception
     from services.motor_service import apply_wheel_speeds, stop_all
+    if rover_perception.configured():
+        _robot_lost(sess)
+        return
 
     # ── Initialise recovery sub-state on first entry ──────────────────────
     if "recovery" not in sess:
@@ -337,6 +350,10 @@ def _state_approach(sess: dict) -> None:
         return
     det = _latest_detection(sess["tag_id"], max_age_s=core_config.DOCK_TAG_LOST_GRACE_S)
     if det is None:
+        from services import rover_perception
+        if rover_perception.configured():
+            _robot_lost(sess)
+            return
         logger.warning("Nav %s: tag lost -> re-seeking", sess["id"])
         _set_state(sess, "SEEK")
         return
@@ -362,12 +379,31 @@ def _state_approach(sess: dict) -> None:
                 _session["blocked_since"] = None
 
 
-def _get_tracked_person():
+def _state_replay_segment(sess: dict) -> None:
+    """Play bounded taught wheel instructions, then re-acquire the next tag."""
+    from services.motor_service import apply_wheel_speeds, stop_all
+    motion = sess["hops"][sess["hop_index"]]["motion"]
+    elapsed = time.time() - sess["state_started_at"]
+    if _latest_detection(sess["tag_id"], max_age_s=0.7):
+        stop_all("segment_tag_seen")
+        _set_state(sess, "APPROACH")
+        return
+    for step in motion:
+        elapsed -= step["seconds"]
+        if elapsed <= 0:
+            decision = apply_wheel_speeds(step["left"], step["right"],
+                                          owner="navigation_service", mode=NAVIGATION)
+            if not decision.get("applied"):
+                cancel("taught_segment_blocked")
+            return
+    _robot_lost(sess)
+
+
+def _get_tracked_person(person_id=None):
     from services.person_detection import get_tracked
     tracked = get_tracked()
-    if tracked:
-        return tracked[0]
-    return None
+    return next((person for person in tracked if person["age_s"] < 1.0
+                 and (person_id is None or person["person_id"] == person_id)), None)
 
 
 def _state_person_search(sess: dict) -> None:
@@ -378,8 +414,11 @@ def _state_person_search(sess: dict) -> None:
         cancel("person_search_timeout")
         return
 
-    person = _get_tracked_person()
+    person = _get_tracked_person(sess.get("person_id"))
     if person is not None and person["age_s"] < 1.0:
+        with _lock:
+            if _session and _session["id"] == sess["id"]:
+                _session["person_id"] = person["person_id"]
         logger.info("Nav %s: Person detected, transitioning to CENTER_PERSON", sess["id"])
         _set_state(sess, "CENTER_PERSON")
         return
@@ -398,7 +437,7 @@ def _state_center_person(sess: dict) -> None:
         cancel("center_person_timeout")
         return
 
-    person = _get_tracked_person()
+    person = _get_tracked_person(sess.get("person_id"))
     if person is None or person["age_s"] > 2.0:
         logger.warning("Nav %s: person lost -> re-seeking", sess["id"])
         from services.motor_service import stop_all
@@ -440,7 +479,7 @@ def _state_approach_person(sess: dict) -> None:
         cancel("approach_person_timeout")
         return
 
-    person = _get_tracked_person()
+    person = _get_tracked_person(sess.get("person_id"))
     if person is None or person["age_s"] > 2.0:
         logger.warning("Nav %s: person lost -> stopping and re-seeking", sess["id"])
         stop_all("person_lost")
@@ -489,7 +528,7 @@ def _state_person_reached(sess: dict) -> None:
 
 def _state_following(sess: dict) -> None:
     from services.motor_service import apply_wheel_speeds, stop_all
-    person = _get_tracked_person()
+    person = _get_tracked_person(sess.get("person_id"))
     now = time.time()
     if person is None or person.get("age_s", 99) > 1.0:
         with _lock:
@@ -556,7 +595,7 @@ def _arrived(sess: dict) -> None:
             _session["hop_index"] = next_i
             _session["tag_id"] = nxt["tag_id"]
             _session["target"] = nxt["name"]
-            _session["state"] = "SEEK"
+            _session["state"] = "REPLAY_SEGMENT" if nxt.get("motion") else "SEEK"
             _session["state_started_at"] = time.time()
             _session["blocked_since"] = None
             _session["prev_node"] = hop["name"]
@@ -564,9 +603,7 @@ def _arrived(sess: dict) -> None:
             final = _session.get("final_target") or hop["name"]
             # After final arrival, if search_person flag is set, transition to search.
             # We assume voice command sets this flag, but we'll default to it here if it's a person search.
-            has_person = _get_tracked_person() is not None
-            voice_without_person = (_session.get("source") == "voice" and not has_person)
-            if _session.get("search_person") and not voice_without_person:
+            if _session.get("search_person"):
                 _session["state"] = "PERSON_SEARCH"
                 _session["state_started_at"] = time.time()
                 _session["blocked_since"] = None
@@ -602,6 +639,7 @@ def _arrived(sess: dict) -> None:
 
 def _engine_loop() -> None:
     handlers = {
+        "REPLAY_SEGMENT": _state_replay_segment,
         "SEEK": _state_seek,
         "RECOVERY_SCAN": _state_recovery_scan,
         "APPROACH": _state_approach, 

@@ -111,6 +111,8 @@ def start_session(started_by: str = "user") -> dict:
         result = st.request_mode(MANUAL, requested_by="mapping_service")
         if not result.get("accepted"):
             return {"ok": False, "error": "could not enter MANUAL mode"}
+        from services import motor_service
+        motor_service.stop_all("map_building_takeover")
 
     with _lock:
         if _session is not None and _session["active"]:
@@ -134,6 +136,7 @@ def start_session(started_by: str = "user") -> dict:
         _session = {
             "id": sid, "active": True, "started_by": started_by,
             "started_at": _now(), "captures": [], "stopped_at": None,
+            "anchor": None, "motion": [], "last_tick": None, "elapsed_motion": 0.0,
         }
         logger.info("Mapping session %s started by %s (origin 0,0,0)",
                     sid, started_by)
@@ -154,14 +157,60 @@ def stop_session() -> dict:
             except Exception:
                 pass
             _file_handle = None
-        logger.info("Mapping session %s stopped", sid)
-        return {"ok": True}
+    st = get_robot_state()
+    if st.get_mode() == MANUAL:
+        from core.state import STANDBY
+        from services import motor_service
+        st.request_mode(STANDBY, requested_by="mapping_service")
+        motor_service.stop_all("map_building_finished")
+    logger.info("Mapping session %s stopped", sid)
+    return {"ok": True}
 
 
 def get_session() -> Optional[dict]:
     """Snapshot of the active session, or None."""
     with _lock:
         return _session_snapshot(_session)
+
+
+def record_motion(left: float, right: float) -> None:
+    """Record applied manual commands, bounded to the current tag segment."""
+    now = time.monotonic()
+    with _lock:
+        if _session is None or _session["anchor"] is None:
+            return
+        previous = _session["last_tick"]
+        _session["last_tick"] = now
+        if previous is None or (left == 0 and right == 0):
+            return
+        duration = min(now - previous, 0.1)
+        _session["elapsed_motion"] += duration
+        if _session["elapsed_motion"] > 20:
+            return
+        motion = _session["motion"]
+        # Quantization keeps recordings compact without changing turn polarity.
+        left, right = round(left / 5) * 5, round(right / 5) * 5
+        if motion and (motion[-1]["left"], motion[-1]["right"]) == (left, right):
+            motion[-1]["seconds"] += duration
+        else:
+            motion.append({"left": left, "right": right, "seconds": duration})
+
+
+def record_checkpoint(location: dict) -> None:
+    """End the segment only after a different registered tag is confirmed."""
+    from services import route_graph
+    if (not location.get("registered") or location.get("distance_m") is None
+            or location["distance_m"] > core_config.NAV_ARRIVE_M):
+        return
+    name = location["name"]
+    with _lock:
+        if _session is None or _session["anchor"] == name:
+            return
+        previous = _session["anchor"]
+        motion = _session["motion"] if _session["elapsed_motion"] <= 20 else []
+        _session.update(anchor=name, motion=[], last_tick=None, elapsed_motion=0.0)
+    if previous:
+        route_graph.teach_segment(previous, name, motion)
 
 
 # ── Captures ─────────────────────────────────────────────────────────────────
@@ -315,7 +364,7 @@ def on_frame(frame, frame_id: str = "") -> None:
     detections into captures while a session is active. Non-throwing — a bad
     frame must never take down the vision pipeline."""
     try:
-        from services import apriltag_service, tag_map
+        from services import apriltag_service, localization_service, tag_map
         dets = apriltag_service.get_detections_for_frame(frame_id)
         if not dets:
             return
@@ -331,6 +380,9 @@ def on_frame(frame, frame_id: str = "") -> None:
             "source": best.get("source", "phone"),
         })
         tag = tag_map.get_tag(int(tag_id))
+        location = localization_service.current_location_full()
+        if location and location["tag_id"] == tag_id:
+            record_checkpoint(location)
         global _last_tag_id, _last_room
         with _lock:
             _last_tag_id = int(tag_id)

@@ -68,7 +68,7 @@ def _build_once() -> None:
 
     ultra_last = _US_SIM.get("last_read", 0.0)
 
-    cliff_frag = cliff_service.sensor_provider()
+    cliff_frag = cliff_service.sensor_provider(include_health=True)
     curr_frag  = current_service.sensor_provider()
     imu_frag   = imu_service.sensor_provider()
     encoder_frag = encoder_service.sensor_provider()
@@ -78,6 +78,9 @@ def _build_once() -> None:
         "rear_distance_m":  _US_SIM.get("rear_distance_m"),
         "left_cliff":       bool(cliff_frag["left_cliff"]),
         "right_cliff":      bool(cliff_frag["right_cliff"]),
+        "ultrasonic_sample_at": ultra_last,
+        "cliff_sample_at": cliff_frag.get("cliff_last_read", 0.0),
+        "cliff_valid": cliff_frag.get("cliff_valid", False),
         "imu":              imu_frag["imu"],
         "current":          curr_frag["current"],
         "wheel_encoders":   encoder_frag["wheel_encoders"],
@@ -145,24 +148,18 @@ def get_health() -> dict:
 
 
 def sensor_provider() -> dict:
-    """Provider for the safety gate: latest aggregated values. If the
-    aggregator has not run yet, falls back to a direct per-sensor read so
-    the safety gate is never without data (e.g. during startup)."""
+    """Return motion inputs with independent sampling times and validity."""
+    from services import rover_perception
     snap = get_snapshot()
-    if snap["timestamp"] == 0.0:
-        from services.telemetry_service import _US_SIM
-        from services import cliff_service
-        frag = cliff_service.sensor_provider()
-        return {
-            "front_distance_m": _US_SIM["front_distance_m"],
-            "rear_distance_m":  _US_SIM["rear_distance_m"],
-            "left_cliff":       frag["left_cliff"],
-            "right_cliff":      frag["right_cliff"],
-        }
     return {
         "front_distance_m": snap["front_distance_m"],
         "rear_distance_m":  snap["rear_distance_m"],
         "left_cliff":       bool(snap["left_cliff"]),
         "right_cliff":      bool(snap["right_cliff"]),
         "timestamp":        snap["timestamp"],
+        "ultrasonic_sample_at": snap.get("ultrasonic_sample_at", 0.0),
+        "cliff_sample_at": snap.get("cliff_sample_at", 0.0),
+        "cliff_valid": snap.get("cliff_valid", False),
+        "phone_perception_required": rover_perception.configured(),
+        "phone_perception_fresh": rover_perception.fresh(),
     }

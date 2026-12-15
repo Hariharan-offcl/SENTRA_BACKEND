@@ -128,7 +128,12 @@ check("visible tags include both", {v["tag_id"] for v in loc["visible_tags"]} >=
 
 localization_service.reset()
 loc = localization_service.get_localization()
-check("reset clears last-known (rebuilds from fresh tags)", loc["located"] is True)
+check("reset requires independent observations", loc["located"] is False)
+for _ in range(localization_service.CONFIRM_HITS):
+    loc = localization_service.get_localization()
+check("re-reading one frame cannot confirm a location", loc["located"] is False)
+apriltag_service.inject_detection(2, distance_m=0.8)
+check("new observations confirm a location", localization_service.get_localization()["located"] is True)
 
 print("\n[5] vision_service — hub plumbing")
 from services import vision_service

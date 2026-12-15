@@ -264,8 +264,7 @@ def apply_locomotion(linear_velocity: float, angular_velocity: float, direction:
 
 def trigger_estop() -> dict:
     result = get_robot_state().trigger_estop(reason="rest_or_ws")
-    # Immediate hardware cut via HAL
-    hardware_manager.motor.set_speed(0, 0)
+    get_safety_layer().force_stop("estop")
     return {
         "estop_active": result["estop_active"],
         "motors_disabled": result.get("motors_disabled", True),

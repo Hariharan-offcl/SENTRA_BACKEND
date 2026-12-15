@@ -148,6 +148,15 @@ def process_frame(frame, frame_id: str = "", source: str = "phone") -> list[dict
         logger.error("AprilTag detection error: %s", exc)
         return []
 
+    record_detections(results, frame_id, now)
+    return results
+
+
+def record_detections(results: list[dict], frame_id: str, now: float) -> None:
+    """Use the same localization pipeline for Pi and phone detections."""
+    global _last_frame_at, _frames_seen
+    if not APRILTAG_ENABLED or not _detections_enabled:
+        return
     with _lock:
         _last_frame_at = now
         _frames_seen += 1
@@ -166,9 +175,6 @@ def process_frame(frame, frame_id: str = "", source: str = "phone") -> list[dict
             localization_service.update(best)
         except Exception as _loc_exc:
             logger.debug("localization update error: %s", _loc_exc)
-
-    return results
-
 
 def get_detections_for_frame(frame_id: str) -> list[dict]:
     """Detections found in a specific frame (Phase 6 mapping correlation).
@@ -205,8 +211,8 @@ def inject_detection(tag_id: int, distance_m: float | None = None,
     # Feed injected simulation detections into localization filter too
     try:
         from services import localization_service
-        for _ in range(max(1, localization_service.CONFIRM_HITS)):
-            localization_service.update(det)
+        for index in range(max(1, localization_service.CONFIRM_HITS)):
+            localization_service.update({**det, "timestamp": now + index * 0.00001})
     except Exception:
         pass
     return det

@@ -33,6 +33,8 @@ MODE_TO_APP = {
     "FOLLOW_PERSON": "auto",
     "RETURN_TO_DOCK": "docking",
     "EMERGENCY_STOP": "idle",
+    "EVENT_HOLD": "idle",
+    "CALL_REPOSITION": "manual",
 }
 # app-facing mode → internal mode ("mapping" drives manually like manual)
 APP_TO_MODE = {
@@ -72,6 +74,26 @@ def iso(epoch: float | None) -> str | None:
 
 def app_mode() -> str:
     return MODE_TO_APP.get(get_robot_state().get_mode(), "idle")
+
+
+def operating_mode() -> str:
+    from routers import compat
+    from services import mapping_service, navigation_service
+    mode = get_robot_state().get_mode()
+    call_type = compat.active_call_type()
+    if mode == "EMERGENCY_STOP":
+        return "EMERGENCY_STOP"
+    if call_type == "emergency" or mode == "EVENT_HOLD":
+        return "EVENT_CALL"
+    if call_type == "manual":
+        return "MANUAL_CALL"
+    if mode == "MANUAL" and mapping_service.get_session() is not None:
+        return "MAP_BUILDING"
+    if mode == "NAVIGATION" and (navigation_service.status() or {}).get("source") == "patrol":
+        return "AUTO_PATROL"
+    return {"MANUAL": "MANUAL_PATROL", "PATROL": "AUTO_PATROL",
+            "NAVIGATION": "NAVIGATING", "FOLLOW_PERSON": "NAVIGATING",
+            "RETURN_TO_DOCK": "NAVIGATING"}.get(mode, "IDLE")
 
 
 def battery_percent() -> float:
@@ -182,6 +204,8 @@ def alert_object(n: dict) -> dict:
         "timestamp": iso(n.get("created_at")) or n.get("timestamp"),
         "description": n.get("description", ""),
         "location": n.get("location"),
+        "last_tag": n.get("last_tag"),
+        "safety": n.get("safety"),
         "confidence": None,
         "status": "dismissed" if n.get("acknowledged") else "active",
         # Phase 3: real snapshot URL when the event carried one (unknown-person
@@ -209,6 +233,7 @@ def telemetry_event() -> dict:
     return {
         "battery_percent": battery_percent(),
         "mode": app_mode(),
+        "operating_mode": operating_mode(),
         "connection_status": "connected",
         "is_emergency": bool(st.is_estop_active()),
         "current_location": current_location_name(),
@@ -270,6 +295,10 @@ _NAV_STATE_TO_APP = {
     "ARRIVED": "arrived",
     "DOCKED": "arrived",
     "ABORT": "error",
+    "PERSON_SEARCH": "searching_person",
+    "CENTER_PERSON": "centering_person",
+    "APPROACH_PERSON": "approaching_person",
+    "FOLLOWING": "following",
 }
 
 

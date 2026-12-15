@@ -176,40 +176,16 @@ async def lifespan(app: FastAPI):
     # intentionally dropped.
     vision_service.subscribe(mapping_service.on_frame, name="mapping")
 
-    # ── Localization callback: push WS event on confirmed location change ──
     from services import localization_service
-    from services.connection_manager import connection_manager
-    import json as _json
 
     def _on_location_confirmed(loc: dict) -> None:
-        """Broadcast apriltag_detected and localization_update to all clients."""
-        event_payload = _json.dumps({
-            "type": "apriltag_detected",
-            "tag_id":      loc.get("tag_id"),
-            "name":        loc.get("name"),
-            "type_":       loc.get("type"),
-            "distance_m":  loc.get("distance_m"),
-            "bearing_deg": loc.get("bearing_deg"),
-            "confidence":  loc.get("confidence"),
-            "seen_at":     loc.get("seen_at"),
-        })
-        loc_payload = _json.dumps({
-            "type":             "localization_update",
+        loop.call_soon_threadsafe(compat_ws.push_event, "localization_update", {
             "current_location": loc.get("name"),
-            "tag_id":           loc.get("tag_id"),
-            "tag_type":         loc.get("type"),
-            "distance_m":       loc.get("distance_m"),
-            "confidence":       loc.get("confidence"),
+            "tag_id": loc.get("tag_id"),
+            "tag_type": loc.get("type"),
+            "distance_m": loc.get("distance_m"),
+            "confidence": loc.get("confidence"),
         })
-        try:
-            for ws in connection_manager.active_connections:
-                import asyncio
-                loop = asyncio.get_event_loop()
-                if loop.is_running():
-                    asyncio.ensure_future(ws.send_text(event_payload))
-                    asyncio.ensure_future(ws.send_text(loc_payload))
-        except Exception as _e:
-            logger.debug("localization WS broadcast error: %s", _e)
 
     localization_service.on_location_change(_on_location_confirmed)
 
@@ -258,10 +234,6 @@ async def lifespan(app: FastAPI):
     _sd.notify("STOPPING=1")
     _sd.heartbeat.stop()
 
-    # HAL Shutdown
-    from hardware.manager import hardware_manager
-    hardware_manager.shutdown()
-
     from services import sensor_service
     from services import vision_service
     mapping_service.stop_session()
@@ -280,6 +252,11 @@ async def lifespan(app: FastAPI):
     motor_service.stop_all("shutdown")
     sensor_service.stop()
     current_service.stop()
+    ultrasonic_service.stop_monitoring()
+    cliff_service.stop_monitoring()
+    imu_service.stop_monitoring()
+    vision_service.stop()
+    hardware_manager.shutdown()
 
 
 # ── App factory ───────────────────────────────────────────────────────────────

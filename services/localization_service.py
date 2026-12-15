@@ -143,13 +143,12 @@ def update(det: Optional[dict] = None) -> None:
         return
 
     with _lock:
-        _last_seen_any_at = now
+        _last_seen_any_at = max(_last_seen_any_at, best["seen_at"])
         tag_id = best["tag_id"]
 
         # ── Same location already confirmed: update freshness, reset candidate ──
         if _last_known and _last_known["tag_id"] == tag_id:
             _last_known = best          # refresh distance / bearing / age
-            _confirmed_at = now
             _candidate_tag_id = None
             _candidate_hits   = 0
             return
@@ -162,6 +161,8 @@ def update(det: Optional[dict] = None) -> None:
             _candidate_first_hit = now
             _candidate_det      = best
         else:
+            if _candidate_det and best["seen_at"] == _candidate_det["seen_at"]:
+                return  # cached reads are not independent observations
             _candidate_hits += 1
             _candidate_det   = best     # keep freshest
 
@@ -283,13 +284,4 @@ def reset() -> None:
         _candidate_hits   = 0
         _candidate_first_hit = 0.0
         _candidate_det    = None
-    visible = apriltag_service.get_visible()
-    if visible:
-        best = _describe(max(visible, key=lambda d: d.get("confidence") or 0))
-        if best is not None:
-            now = time.time()
-            with _lock:
-                _last_known = best
-                _confirmed_at = now
-                _last_seen_any_at = now
     logger.info("Localization reset")

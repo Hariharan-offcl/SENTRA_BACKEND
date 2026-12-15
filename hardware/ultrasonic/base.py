@@ -10,8 +10,8 @@ class BaseUltrasonic(ABC):
     def shutdown(self): pass
 
     @abstractmethod
-    def read_distance(self) -> float:
-        """Return distance in meters"""
+    def read_distance(self) -> float | None:
+        """Return metres, or None when no valid echo was measured."""
         pass
 
     @abstractmethod

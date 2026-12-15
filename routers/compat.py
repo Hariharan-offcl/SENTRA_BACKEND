@@ -832,8 +832,54 @@ _call_lock = threading.RLock()
 _call_expiry_timers: dict[str, threading.Timer] = {}
 
 
+def active_call_type() -> str | None:
+    with _call_lock:
+        return next((call.get("call_type", "manual") for call in _calls.values()
+                     if call["status"] in ("ringing", "active")), None)
+
+
 def _call_ended_event(call: dict, status: str) -> dict:
     return {**_call_object(call), "status": status}
+
+
+def stop_call_motion(*, release_event: bool = False) -> None:
+    from core.state import CALL_REPOSITION, EVENT_HOLD, STANDBY, get_robot_state
+    from services import motor_service
+    state = get_robot_state()
+    if state.get_mode() == CALL_REPOSITION or (release_event and state.get_mode() == EVENT_HOLD):
+        destination = EVENT_HOLD if not release_event and active_call_type() == "emergency" else STANDBY
+        state.request_mode(destination, requested_by="call_reposition")
+        motor_service.stop_all("call_motion_ended")
+
+
+def reposition_call(call_id: str, direction: str) -> dict:
+    """Apply one held-button tick for an active caregiver call."""
+    from core.state import CALL_REPOSITION, get_robot_state
+    from services import call_service, motor_service
+    speeds = {"forward": (20, 20), "backward": (-20, -20),
+              "left": (-18, 18), "right": (18, -18)}
+    with _call_lock:
+        call = _calls.get(call_id)
+        if direction == "stop":
+            stop_call_motion()
+            return {"applied": True}
+        if call is None or call.get("status") != "active":
+            return {"applied": False, "reason": "call_not_active"}
+        if direction not in speeds:
+            return {"applied": False, "reason": "invalid_direction"}
+        from services import rover_perception
+        if time.time() - call_service.node_last_seen > 1.5 and not rover_perception.fresh():
+            stop_call_motion()
+            return {"applied": False, "reason": "rover_video_stale"}
+        state = get_robot_state()
+        if state.get_mode() != CALL_REPOSITION:
+            from services.motion_controller import get_motion_controller
+            get_motion_controller().stop("call_reposition")
+            if not state.request_mode(CALL_REPOSITION, requested_by="call_reposition").get("accepted"):
+                return {"applied": False, "reason": "motion_blocked"}
+            motor_service.stop_all("call_reposition_takeover")
+        return motor_service.apply_wheel_speeds(*speeds[direction],
+                                              owner="call_reposition", mode=CALL_REPOSITION)
 
 
 def _cancel_call_expiry(call_id: str) -> None:
@@ -864,6 +910,8 @@ def _expire_call_timer(call_id: str) -> None:
         expired = dict(call)
 
     compat_ws.push_event("call_ended", _call_ended_event(expired, "missed"))
+    if expired.get("call_type") == "emergency":
+        stop_call_motion(release_event=True)
 
 
 def _schedule_call_expiry(call: dict) -> None:
@@ -898,6 +946,8 @@ def _expire_ringing_calls(now: float | None = None) -> None:
                 expired.append(dict(call))
     for call in expired:
         compat_ws.push_event("call_ended", _call_ended_event(call, "missed"))
+        if call.get("call_type") == "emergency":
+            stop_call_motion(release_event=True)
 
 
 def register_call(call: dict) -> dict:
@@ -908,11 +958,16 @@ def register_call(call: dict) -> dict:
         for existing in _calls.values():
             if (existing.get("robot_id") == call.get("robot_id")
                     and existing.get("status") in ("ringing", "active")):
+                if call.get("call_type") == "emergency":
+                    existing.update(call_type="emergency", reason=call.get("reason"),
+                                    evidence=call.get("evidence"))
                 return existing
         _calls[call["id"]] = call
-    _schedule_call_expiry(call)
+    if call["status"] == "ringing":
+        _schedule_call_expiry(call)
     from ws_handlers import compat_ws
-    compat_ws.push_event("call_incoming", _call_object(call))
+    if call["status"] == "ringing":
+        compat_ws.push_event("call_incoming", _call_object(call))
     return call
 
 
@@ -932,17 +987,19 @@ def _call_object(call: dict) -> dict:
         "status": call["status"],
         "call_type": call.get("call_type", "manual"),
         "source_alert_id": call.get("source_alert_id"),
+        "reason": call.get("reason"),
+        "evidence": call.get("evidence"),
         "started_at": cm.iso(call["started_at"]),
     }
 
 
 def start_ringing_call(robot_id: str, *, emergency: bool = False,
-                       source_alert_id: str | None = None) -> dict:
+                       source_alert_id: str | None = None, auto_answer: bool = False) -> dict:
     import uuid
     return register_call({
         "id": f"call-{uuid.uuid4().hex[:8]}",
         "robot_id": robot_id,
-        "status": "ringing",
+        "status": "active" if auto_answer and not emergency else "ringing",
         "call_type": "emergency" if emergency else "manual",
         "source_alert_id": source_alert_id,
         "started_at": time.time(),
@@ -959,6 +1016,7 @@ def call_initiate(body: dict):
         robot_id,
         emergency=body.get("call_type") == "emergency" or bool(alert_id),
         source_alert_id=alert_id,
+        auto_answer=body.get("auto_answer") is True,
     )
     # Bridge into the emergency-call lifecycle when a session exists (fall).
     try:
@@ -1017,6 +1075,7 @@ def call_reject(call_id: str):
             raise HTTPException(status_code=409, detail="call is no longer ringing")
         call["status"] = "rejected"
     _cancel_call_expiry(call_id)
+    stop_call_motion(release_event=call.get("call_type") == "emergency")
     compat_ws.push_event("call_ended", _call_object(call))
     # Rejecting stops the emergency ring too (same ack path as accept).
     try:
@@ -1034,6 +1093,7 @@ def call_end(call_id: str):
         call = _get_call(call_id)
         call["status"] = "ended"
     _cancel_call_expiry(call_id)
+    stop_call_motion(release_event=call.get("call_type") == "emergency")
     compat_ws.push_event("call_ended", _call_object(call))
     try:
         from services import emergency_call

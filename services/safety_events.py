@@ -82,6 +82,13 @@ def report(event_type: str, detail: dict | None = None,
         return None
 
     now = time.time()
+    if event_type in ("FALL", "PERSON_UNKNOWN"):
+        from services import localization_service, sensor_service
+        last = localization_service.current_location_full() or {}
+        if location == "unknown":
+            location = last.get("name") or location
+        detail = {**(detail or {}), "safety": sensor_service.sensor_provider(),
+                  "last_tag": last.get("tag_id"), "observed_at": now}
     with _lock:
         last = _last_event_at.get(event_type, 0.0)
         if now - last < DEBOUNCE_S:

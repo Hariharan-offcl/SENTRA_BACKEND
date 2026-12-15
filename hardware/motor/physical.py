@@ -1,4 +1,5 @@
 import logging
+import threading
 
 try:
     import lgpio
@@ -29,6 +30,8 @@ class PhysicalMotor(BaseMotor):
         self.IN3 = 23
         self.IN4 = 22
         self.initialized = False
+        self._output_lock = threading.RLock()
+        self._output_generation = 0
         self._left_target = 0.0
         self._right_target = 0.0
 
@@ -60,6 +63,11 @@ class PhysicalMotor(BaseMotor):
         logger.info("PhysicalMotor: Shutdown")
 
     def set_speed(self, left: float, right: float):
+        with self._output_lock:
+            self._output_generation += 1
+            self._write_speed(left, right)
+
+    def _write_speed(self, left: float, right: float):
         """L298N logic: forward IN1=H/IN2=L, reverse IN1=L/IN2=H, PWM on ENx.
         left/right in -1.0..1.0 (fraction of full duty)."""
         h = gpio_manager.chip
@@ -102,28 +110,27 @@ class PhysicalMotor(BaseMotor):
         on the L298N (dynamic braking). Same handle/pins as set_speed.
         Note: holds synchronously — callers are background threads."""
         import time
-        h = gpio_manager.chip
-        if h is None:
-            self.set_speed(0, 0)
-            return
-        # Stop PWM drive first
-        lgpio.tx_pwm(h, self.ENA, 1000, 0)
-        lgpio.tx_pwm(h, self.ENB, 1000, 0)
-        # Short both terminals
-        for a, b in ((self.IN1, self.IN2), (self.IN3, self.IN4)):
-            lgpio.gpio_write(h, a, 1)
-            lgpio.gpio_write(h, b, 1)
-        lgpio.tx_pwm(h, self.ENA, 1000, 100)
-        lgpio.tx_pwm(h, self.ENB, 1000, 100)
+        from core.state import get_robot_state
+        with self._output_lock:
+            state = get_robot_state()
+            h = gpio_manager.chip
+            if h is None or state.is_estop_active() or state.are_motors_disabled():
+                self.set_speed(0, 0)
+                return
+            self._output_generation += 1
+            generation = self._output_generation
+            # Stop PWM before shorting the motor terminals.
+            lgpio.tx_pwm(h, self.ENA, 1000, 0)
+            lgpio.tx_pwm(h, self.ENB, 1000, 0)
+            for a, b in ((self.IN1, self.IN2), (self.IN3, self.IN4)):
+                lgpio.gpio_write(h, a, 1)
+                lgpio.gpio_write(h, b, 1)
+            lgpio.tx_pwm(h, self.ENA, 1000, 100)
+            lgpio.tx_pwm(h, self.ENB, 1000, 100)
         time.sleep(hold_s)
-        # Release to neutral
-        for en, a, b in ((self.ENA, self.IN1, self.IN2),
-                         (self.ENB, self.IN3, self.IN4)):
-            lgpio.gpio_write(h, a, 0)
-            lgpio.gpio_write(h, b, 0)
-            lgpio.tx_pwm(h, en, 1000, 0)
-        self._left_target = 0.0
-        self._right_target = 0.0
+        with self._output_lock:
+            if generation == self._output_generation:
+                self.set_speed(0, 0)
 
     def status(self) -> dict:
         return {
