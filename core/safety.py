@@ -253,6 +253,16 @@ class SafetyLayer:
         moving_forward = left_pct + right_pct > 0
         moving_backward = left_pct + right_pct < 0
         any_motion = left_pct != 0 or right_pct != 0
+        rear = self._rear_distance(sensors)
+        straight_reverse = left_pct < 0 and left_pct == right_pct
+        reverse_without_rear = (
+            core_config.ALLOW_REVERSE_WITHOUT_REAR_SENSOR
+            and mode in (MANUAL, CALL_REPOSITION)
+            and straight_reverse
+            and rear is None
+            and sensors.get("cliff_valid") is True
+            and cfg.get_bool("cliff_stop")
+        )
         if (any_motion and mode not in (MANUAL, CALL_REPOSITION)
                 and sensors.get("phone_perception_required")
                 and not sensors.get("phone_perception_fresh")):
@@ -272,10 +282,9 @@ class SafetyLayer:
             if "ultrasonic_sample_at" in sensors:
                 stale |= now - sensors["ultrasonic_sample_at"] > 0.6
                 sensor_failure |= moving_forward and self._front_distance(sensors) is None
-                sensor_failure |= moving_backward and self._rear_distance(sensors) is None
+                sensor_failure |= moving_backward and rear is None and not reverse_without_rear
                 if not moving_forward and not moving_backward:
-                    sensor_failure |= (self._front_distance(sensors) is None
-                                       or self._rear_distance(sensors) is None)
+                    sensor_failure |= self._front_distance(sensors) is None or rear is None
             if "cliff_valid" in sensors and cfg.get_bool("cliff_stop"):
                 sensor_failure |= not sensors["cliff_valid"]
                 stale |= now - sensors["cliff_sample_at"] > 0.35
@@ -296,8 +305,6 @@ class SafetyLayer:
         if not cliff:
             self._cliff_retreat_started = None
         if any_motion and cliff:
-            rear = self._rear_distance(sensors)
-            straight_reverse = left_pct < 0 and left_pct == right_pct
             if (mode in (MANUAL, CALL_REPOSITION) and straight_reverse
                     and rear is not None and rear >= cfg.get("rear_obstacle_stop_m")):
                 now = time.monotonic()
@@ -327,7 +334,6 @@ class SafetyLayer:
                                                 "threshold_m": front_stop}})
 
         if moving_backward:
-            rear = self._rear_distance(sensors)
             rear_stop = cfg.get("rear_obstacle_stop_m")
             if rear is not None and rear < rear_stop:
                 self._zero_motors()
@@ -341,6 +347,8 @@ class SafetyLayer:
 
         # 6) Speed clamp (runtime-configurable ceiling)
         max_abs = 100.0 * cfg.get("max_speed_multiplier")
+        if reverse_without_rear:
+            max_abs = min(max_abs, 20.0)
         left_pct = max(-max_abs, min(max_abs, left_pct))
         right_pct = max(-max_abs, min(max_abs, right_pct))
 

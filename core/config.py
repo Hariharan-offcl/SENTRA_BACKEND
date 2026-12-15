@@ -25,6 +25,10 @@ SIMULATION = os.getenv("SENTRA_SIMULATION", "false").strip().lower() in ("1", "t
 FRONT_OBSTACLE_STOP_M: float = float(os.getenv("SENTRA_FRONT_STOP_M", "0.40"))
 REAR_OBSTACLE_STOP_M: float = float(os.getenv("SENTRA_REAR_STOP_M", "0.35"))
 CLIFF_STOP: bool = True
+ALLOW_REVERSE_WITHOUT_REAR_SENSOR = (
+    os.getenv("SENTRA_ALLOW_REVERSE_WITHOUT_REAR_SENSOR", "false").strip().lower()
+    in ("1", "true", "yes", "on")
+)
 
 # ── Motor limits ──────────────────────────────────────────────────────────────
 MAX_SPEED_MULTIPLIER: float = 1.0     # hard ceiling for |left|/|right| duty factor
