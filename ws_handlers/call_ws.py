@@ -112,6 +112,9 @@ async def webrtc_signaling_socket(websocket: WebSocket, role: str):
                 if not isinstance(sdp, str) or len(sdp) > 1_000_000:
                     continue
                 forwarded["sdp"] = sdp
+                logger.info("WebRTC %s from %s to %s (peer online=%s)",
+                            message_type, role, peer_role,
+                            call_service.webrtc_clients[peer_role] is not None)
             elif message_type == "candidate":
                 candidate = message.get("candidate")
                 if not isinstance(candidate, str) or len(candidate) > 16_384:

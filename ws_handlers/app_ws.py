@@ -388,6 +388,9 @@ async def _app_socket(ws: WebSocket, is_rover: bool) -> None:
                 from routers import compat
                 result = compat.reposition_call(str(data.get("call_id", "")),
                                                 str(data.get("direction", "")))
+                if not result.get("applied"):
+                    logger.info("Call reposition %s blocked: %s detail=%s",
+                                data.get("direction"), result.get("reason"), result.get("detail"))
                 await send_event(ws, "command_ack", {"command": mtype,
                     "ok": result.get("applied", False),
                     "error": (result.get("detail") or {}).get("sensor") or result.get("reason")})

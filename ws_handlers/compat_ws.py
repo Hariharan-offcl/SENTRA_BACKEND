@@ -62,7 +62,7 @@ _clients: set = set()
 _alert_loop = None
 
 
-def push_event(event: str, data: dict) -> None:
+def push_event(event: str, data: dict, *, include_rover: bool = False) -> None:
     """Thread-safe push of one event to every connected app client.
 
     May be called from a sync endpoint (no running loop in this thread —
@@ -94,6 +94,9 @@ def push_event(event: str, data: dict) -> None:
     for ws in connection_manager.get_connections_by_role("USER"):
         if ws not in _clients:
             targets.append(ws)
+    if include_rover:
+        targets.extend(ws for ws in connection_manager.get_connections_by_role("ROVER")
+                       if ws.scope.get("path") == "/ws/rover" and ws not in targets)
     for ws in targets:
         try:
             _aio.run_coroutine_threadsafe(_send_raw(ws, payload), loop)

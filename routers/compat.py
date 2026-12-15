@@ -918,7 +918,7 @@ def _expire_call_timer(call_id: str) -> None:
         _call_expiry_timers.pop(call_id, None)
         expired = dict(call)
 
-    compat_ws.push_event("call_ended", _call_ended_event(expired, "missed"))
+    compat_ws.push_event("call_ended", _call_ended_event(expired, "missed"), include_rover=True)
     if expired.get("call_type") == "emergency":
         stop_call_motion(release_event=True)
 
@@ -954,7 +954,7 @@ def _expire_ringing_calls(now: float | None = None) -> None:
                     timer.cancel()
                 expired.append(dict(call))
     for call in expired:
-        compat_ws.push_event("call_ended", _call_ended_event(call, "missed"))
+        compat_ws.push_event("call_ended", _call_ended_event(call, "missed"), include_rover=True)
         if call.get("call_type") == "emergency":
             stop_call_motion(release_event=True)
 
@@ -977,6 +977,8 @@ def register_call(call: dict) -> dict:
     from ws_handlers import compat_ws
     if call["status"] == "ringing":
         compat_ws.push_event("call_incoming", _call_object(call))
+    elif call["status"] == "active":
+        compat_ws.push_event("call_accepted", _call_object(call), include_rover=True)
     return call
 
 
@@ -1062,7 +1064,7 @@ def call_accept(call_id: str):
             raise HTTPException(status_code=409, detail="call is no longer ringing")
         call["status"] = "active"
     _cancel_call_expiry(call_id)
-    compat_ws.push_event("call_accepted", _call_object(call))
+    compat_ws.push_event("call_accepted", _call_object(call), include_rover=True)
     # Answering from the app also acknowledges any live emergency-call
     # session — without this the rover kept ringing after the user picked up
     # (the session only reacted to WebRTC presence, which fires later).
@@ -1085,7 +1087,7 @@ def call_reject(call_id: str):
         call["status"] = "rejected"
     _cancel_call_expiry(call_id)
     stop_call_motion(release_event=call.get("call_type") == "emergency")
-    compat_ws.push_event("call_ended", _call_object(call))
+    compat_ws.push_event("call_ended", _call_object(call), include_rover=True)
     # Rejecting stops the emergency ring too (same ack path as accept).
     try:
         from services import emergency_call
@@ -1103,7 +1105,7 @@ def call_end(call_id: str):
         call["status"] = "ended"
     _cancel_call_expiry(call_id)
     stop_call_motion(release_event=call.get("call_type") == "emergency")
-    compat_ws.push_event("call_ended", _call_object(call))
+    compat_ws.push_event("call_ended", _call_object(call), include_rover=True)
     try:
         from services import emergency_call
         emergency_call.ack("ended via app")
